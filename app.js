@@ -6,7 +6,7 @@ const CONFIG = {
   whatsapp: "51956069098",
 
   // URL de tu Apps Script (termina en /exec). Ver README-BLOQUEO.md
-  apiUrl: "https://script.google.com/macros/s/AKfycbyNf7me0x5tAlXWuldxsFC76wK2AZLIIqs8mibUb1zfvudsZwTBof9xLzYldXgSCdKm3A/exec",
+  apiUrl: "",
 
   // Cada cuántos segundos se vuelve a consultar qué números ya se compraron
   refrescarCada: 30
@@ -199,11 +199,44 @@ function actualizarResumen() {
 
   textoTotal.textContent = "S/. " + total.toFixed(2);
 
+  actualizarBarraPago(total);
+
   const montoYape = document.getElementById("montoYape");
 
   if (montoYape) {
     montoYape.textContent = "S/ " + total.toFixed(2);
   }
+}
+
+// ==========================================
+// BARRA FIJA CON EL TOTAL (SIEMPRE VISIBLE)
+// ==========================================
+
+function actualizarBarraPago(total) {
+  const barra = document.getElementById("barraPago");
+
+  if (!barra) return;
+
+  const cantidad = seleccionados.length;
+  const visible = cantidad > 0;
+
+  barra.classList.toggle("visible", visible);
+  document.body.classList.toggle("con-barra-pago", visible);
+
+  if (!visible) return;
+
+  document.getElementById("barraCantidad").textContent =
+    cantidad === 1 ? "1 número elegido" : cantidad + " números elegidos";
+
+  document.getElementById("barraTotal").textContent = "S/ " + total.toFixed(2);
+
+  const ahorro = cantidad * CONFIG.precio - total;
+  const faltan = 3 - (cantidad % 3);
+
+  document.getElementById("barraPromo").textContent =
+    ahorro > 0
+      ? "🔥 Ahorras S/ " + ahorro.toFixed(2)
+      : (faltan < 3 ? "🔥 +" + faltan + " y pagas 3 x S/ 10" : "");
 }
 
 // ==========================================

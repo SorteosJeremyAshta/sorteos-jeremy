@@ -1183,3 +1183,64 @@ body {
 }
 
 body.modal-abierto { overflow: hidden; }
+
+
+/* ==========================================
+   BARRA FIJA CON EL TOTAL A PAGAR
+   ========================================== */
+.barra-pago {
+  position: fixed;
+  left: 50%;
+  bottom: 12px;
+  z-index: 9000;
+  width: calc(100% - 24px);
+  max-width: 520px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 10px 10px 16px;
+  border: 1px solid #ffc400;
+  border-radius: 16px;
+  background: rgba(0, 20, 7, 0.96);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .55), 0 0 14px rgba(255, 196, 0, .25);
+  transform: translate(-50%, 140%);
+  transition: transform .25s ease;
+}
+
+.barra-pago.visible { transform: translate(-50%, 0); }
+
+.barra-pago-info {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+  min-width: 0;
+}
+
+.barra-pago-info small { color: #b8d8c0; font-size: 12px; }
+
+.barra-pago-info strong {
+  color: #ffc400;
+  font-size: 24px;
+  font-weight: 900;
+}
+
+.barra-pago-info span {
+  color: #7dff9a;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.barra-pago-info span:empty { display: none; }
+
+.barra-pago-boton {
+  flex-shrink: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+body.con-barra-pago { padding-bottom: 96px; }
+body.modal-abierto .barra-pago { transform: translate(-50%, 140%); }
