@@ -1,15 +1,69 @@
-// ==========================================================
-//  PÁGINA PÚBLICA — SORTEOS JEREMY ASHTA
-//  Requiere: config.js y comun.js cargados antes.
-// ==========================================================
 
-let seleccionados = [];      // números elegidos por el visitante (texto)
-let numerosVendidos = [];    // confirmados por el admin
-let numerosReservados = [];  // pendientes de verificación
-let sorteoAbierto = true;
-let fechaSorteo = leerFecha(CONFIG.fechaSorteo);
-let enviando = false;
-let temporizadorCuenta = null;
+const CONFIG = {
+  precio: 5,
+  cantidadNumeros: 275,
+  fechaSorteo: "Por definir",
+  whatsapp: "51956069098",
+
+  // URL de tu Apps Script (termina en /exec). Ver README-BLOQUEO.md
+  apiUrl: "https://script.google.com/macros/s/AKfycbyNf7me0x5tAlXWuldxsFC76wK2AZLIIqs8mibUb1zfvudsZwTBof9xLzYldXgSCdKm3A/exec",
+
+  // Cada cuántos segundos se vuelve a consultar qué números ya se compraron
+  refrescarCada: 30
+};
+
+// ==========================================
+// ESTADO DE LOS NÚMEROS
+// Se llenan desde Google Sheets (Apps Script)
+// ==========================================
+
+let seleccionados = [];
+
+let numerosVendidos = [];
+let numerosReservados = [];
+
+let reservaEnProceso = false;
+
+function numeroOcupado(numero) {
+  return numerosVendidos.includes(numero) || numerosReservados.includes(numero);
+}
+
+// ==========================================
+// CONSULTAR NÚMEROS COMPRADOS
+// ==========================================
+
+async function cargarEstado() {
+  if (!CONFIG.apiUrl) {
+    console.warn("CONFIG.apiUrl está vacío: los números no se bloquean entre visitantes.");
+    return;
+  }
+
+  try {
+    const respuesta = await fetch(CONFIG.apiUrl + "?t=" + Date.now());
+    const datos = await respuesta.json();
+
+    if (datos.ok) {
+      aplicarEstado(datos.vendidos, datos.reservados);
+    }
+  } catch (error) {
+    console.error("No se pudo consultar el estado de los números:", error);
+  }
+}
+
+function aplicarEstado(vendidos, reservados) {
+  numerosVendidos = (vendidos || []).map(String);
+  numerosReservados = (reservados || []).map(String);
+
+  // Si alguien compró un número que yo tenía marcado, se quita de mi selección
+  const perdidos = seleccionados.filter(numeroOcupado);
+
+  if (perdidos.length > 0) {
+    seleccionados = seleccionados.filter(n => !numeroOcupado(n));
+  }
+
+  generarNumeros();
+  return perdidos;
+}
 
 // ==========================================
 // CAMBIAR DE PANTALLA
@@ -18,13 +72,20 @@ let temporizadorCuenta = null;
 function irAlSorteo() {
   const portada = document.getElementById("portada");
   const sorteo = document.getElementById("sorteo");
-  if (!portada || !sorteo) return;
+
+  if (!portada || !sorteo) {
+    console.error("No se encontró la portada o la sección del sorteo.");
+    return;
+  }
 
   portada.style.setProperty("display", "none", "important");
   sorteo.style.setProperty("display", "block", "important");
   sorteo.classList.add("mostrar");
 
   generarNumeros();
+  actualizarResumen();
+  cargarEstado();
+
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -41,90 +102,50 @@ function cerrarMenu() {
 }
 
 // ==========================================
-// ESTADO DESDE EL SERVIDOR (Google Sheets)
-// ==========================================
-
-async function cargarEstado() {
-  if (!hayServidor()) {
-    actualizarConteo();
-    return;
-  }
-
-  try {
-    const r = await apiGet("estado");
-    numerosVendidos = (r.vendidos || []).map(String);
-    numerosReservados = (r.reservados || []).map(String);
-    sorteoAbierto = r.abierto !== false;
-    if (r.fechaSorteo) fechaSorteo = leerFecha(r.fechaSorteo);
-    if (r.fechaSorteo === "") fechaSorteo = null;
-
-    // Si alguien tomó un número que yo tenía seleccionado, lo quito
-    const ocupados = new Set([...numerosVendidos, ...numerosReservados]);
-    const perdidos = seleccionados.filter(n => ocupados.has(n));
-    if (perdidos.length) {
-      seleccionados = seleccionados.filter(n => !ocupados.has(n));
-      aviso("Los números " + perdidos.join(", ") + " acaban de ser tomados por otra persona.", "alerta", 6);
-    }
-
-    generarNumeros();
-    mostrarFecha();
-    mostrarGanadores(r.ganadores || []);
-    document.getElementById("avisoCerrado").hidden = sorteoAbierto;
-  } catch (e) {
-    console.error(e);
-    document.getElementById("conteoNumeros").textContent =
-      "⚠️ No se pudo actualizar el estado de los numeritos. Revisa tu conexión.";
-  }
-}
-
-// ==========================================
-// GENERAR LOS NÚMEROS
+// GENERAR LOS 275 NÚMEROS
 // ==========================================
 
 function generarNumeros() {
   const cuadricula = document.getElementById("cuadricula");
+
   if (!cuadricula) return;
 
-  const vendidos = new Set(numerosVendidos);
-  const reservados = new Set(numerosReservados);
-  const fragmento = document.createDocumentFragment();
+  cuadricula.innerHTML = "";
 
   for (let i = 1; i <= CONFIG.cantidadNumeros; i++) {
     const numero = String(i);
     const boton = document.createElement("button");
+
     boton.type = "button";
     boton.textContent = numero;
     boton.classList.add("numero");
 
-    if (vendidos.has(numero)) {
+    if (numerosVendidos.includes(numero)) {
       boton.classList.add("vendido");
       boton.disabled = true;
       boton.title = "Número vendido";
-    } else if (reservados.has(numero)) {
+
+    } else if (numerosReservados.includes(numero)) {
       boton.classList.add("reservado");
       boton.disabled = true;
       boton.title = "Número reservado";
+
     } else {
       boton.classList.add("disponible");
-      if (seleccionados.includes(numero)) boton.classList.add("seleccionado");
-      if (!sorteoAbierto) boton.disabled = true;
-      boton.addEventListener("click", () => seleccionarNumero(numero));
+
+      if (seleccionados.includes(numero)) {
+        boton.classList.add("seleccionado");
+      }
+
+      boton.addEventListener("click", () => {
+        seleccionarNumero(numero);
+      });
     }
 
-    fragmento.appendChild(boton);
+    cuadricula.appendChild(boton);
   }
 
-  cuadricula.innerHTML = "";
-  cuadricula.appendChild(fragmento);
   actualizarResumen();
-  actualizarConteo();
-}
-
-function actualizarConteo() {
-  const el = document.getElementById("conteoNumeros");
-  if (!el) return;
-  const disp = CONFIG.cantidadNumeros - numerosVendidos.length - numerosReservados.length;
-  el.textContent = `Quedan ${disp} de ${CONFIG.cantidadNumeros} numeritos disponibles`;
 }
 
 // ==========================================
@@ -132,258 +153,362 @@ function actualizarConteo() {
 // ==========================================
 
 function seleccionarNumero(numero) {
-  if (!sorteoAbierto) return;
-  if (numerosVendidos.includes(numero) || numerosReservados.includes(numero)) return;
+  if (numeroOcupado(numero)) {
+    return;
+  }
 
   if (seleccionados.includes(numero)) {
     seleccionados = seleccionados.filter(n => n !== numero);
   } else {
     seleccionados.push(numero);
   }
+
   seleccionados.sort((a, b) => Number(a) - Number(b));
 
-  // Solo cambio el botón tocado (más rápido que redibujar todo)
-  const boton = [...document.querySelectorAll("#cuadricula .numero")][Number(numero) - 1];
-  if (boton) boton.classList.toggle("seleccionado", seleccionados.includes(numero));
-  actualizarResumen();
+  generarNumeros();
 }
 
 // ==========================================
-// RESUMEN Y MONTO EXACTO DE YAPE
+// CALCULAR PRECIO
+// PROMOCIÓN: 3 NÚMEROS POR S/10
+// ==========================================
+
+function calcularTotal(cantidad) {
+  const grupos = Math.floor(cantidad / 3);
+  const restantes = cantidad % 3;
+
+  return (grupos * 10) + (restantes * CONFIG.precio);
+}
+
+// ==========================================
+// ACTUALIZAR RESUMEN
 // ==========================================
 
 function actualizarResumen() {
-  const cantidad = seleccionados.length;
-  const total = calcularTotal(cantidad);
-  const texto = cantidad === 0 ? "Ninguno" : seleccionados.join(", ");
+  const textoNumeros = document.getElementById("numerosSeleccionados");
+  const textoTotal = document.getElementById("total");
 
-  setTexto("numerosSeleccionados", texto);
-  setTexto("total", soles(total));
-  setTexto("montoYape", soles(total));   // ← antes no se actualizaba
-  setTexto("formNumeros", texto);
-  setTexto("formTotal", soles(total));
-}
+  if (!textoNumeros || !textoTotal) return;
 
-function setTexto(id, texto) {
-  const el = document.getElementById(id);
-  if (el) el.textContent = texto;
+  textoNumeros.textContent =
+    seleccionados.length === 0
+      ? "Ninguno"
+      : seleccionados.join(", ");
+
+  const total = calcularTotal(seleccionados.length);
+
+  textoTotal.textContent = "S/. " + total.toFixed(2);
+
+  const montoYape = document.getElementById("montoYape");
+
+  if (montoYape) {
+    montoYape.textContent = "S/ " + total.toFixed(2);
+  }
 }
 
 // ==========================================
-// IR AL FORMULARIO
+// COMPRAR: ABRIR DIRECTO EL QR DE YAPE
 // ==========================================
 
 function abrirFormulario() {
   if (seleccionados.length === 0) {
-    aviso("Primero selecciona tus numeritos.", "alerta");
+    alert("Primero selecciona tus numeritos.");
     return;
   }
-  document.getElementById("participar")?.scrollIntoView({ behavior: "smooth" });
+
+  abrirPagoYape();
 }
 
-// ==========================================
-// FECHA Y CUENTA REGRESIVA
-// ==========================================
+function abrirPagoYape() {
+  const modal = document.getElementById("modalYape");
 
-function mostrarFecha() {
-  setTexto("fechaSorteo", formatoFechaLarga(fechaSorteo));
-  const caja = document.getElementById("cuentaRegresiva");
+  if (!modal) return;
 
-  clearInterval(temporizadorCuenta);
-  if (!fechaSorteo) {
-    caja.hidden = true;
-    return;
-  }
-  caja.hidden = false;
+  document.getElementById("modalNumeros").textContent = seleccionados.join(", ");
+  document.getElementById("modalMonto").textContent =
+    "S/ " + calcularTotal(seleccionados.length).toFixed(2);
 
-  const pintar = () => {
-    const falta = fechaSorteo.getTime() - Date.now();
-    if (falta <= 0) {
-      setTexto("cuentaTitulo", "🎉 ¡EL SORTEO YA SE REALIZÓ O ESTÁ EN CURSO!");
-      ["cdDias", "cdHoras", "cdMin", "cdSeg"].forEach(id => setTexto(id, "00"));
-      clearInterval(temporizadorCuenta);
+  modal.classList.add("abierto");
+  modal.setAttribute("aria-hidden", "false");
+  document.body.classList.add("modal-abierto");
+
+  // Revisar si alguien compró esos números mientras tanto
+  cargarEstado().then(() => {
+    if (seleccionados.length === 0) {
+      cerrarPagoYape();
+      alert("Los números que elegiste acaban de ser comprados. Elige otros, por favor.");
       return;
     }
-    const s = Math.floor(falta / 1000);
-    setTexto("cuentaTitulo", "FALTAN PARA EL SORTEO");
-    setTexto("cdDias", String(Math.floor(s / 86400)).padStart(2, "0"));
-    setTexto("cdHoras", String(Math.floor((s % 86400) / 3600)).padStart(2, "0"));
-    setTexto("cdMin", String(Math.floor((s % 3600) / 60)).padStart(2, "0"));
-    setTexto("cdSeg", String(s % 60).padStart(2, "0"));
-  };
-  pintar();
-  temporizadorCuenta = setInterval(pintar, 1000);
+
+    document.getElementById("modalNumeros").textContent = seleccionados.join(", ");
+    document.getElementById("modalMonto").textContent =
+      "S/ " + calcularTotal(seleccionados.length).toFixed(2);
+  });
 }
 
-// ==========================================
-// GANADORES
-// ==========================================
+function cerrarPagoYape() {
+  const modal = document.getElementById("modalYape");
 
-function mostrarGanadores(ganadores) {
-  const lista = document.getElementById("ganadoresLista");
-  const vacio = document.getElementById("ganadoresVacio");
-  const validos = ganadores.filter(g => g && g.numero);
+  if (!modal) return;
 
-  if (validos.length === 0) {
-    lista.hidden = true;
-    vacio.hidden = false;
-    return;
+  modal.classList.remove("abierto");
+  modal.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("modal-abierto");
+}
+
+function yaPague() {
+  cerrarPagoYape();
+
+  const formulario = document.getElementById("participar");
+
+  if (formulario) {
+    formulario.scrollIntoView({ behavior: "smooth" });
   }
 
-  const medallas = ["🥇", "🥈", "🥉", "🏅"];
-  lista.innerHTML = validos.map(g => `
-    <div class="ganador">
-      <span class="ganador-medalla">${medallas[(g.puesto || 1) - 1] || "🏅"}</span>
-      <div>
-        <small>${escaparHtml(g.puesto)}° PUESTO · ${soles(g.premio)}</small>
-        <strong>N° ${escaparHtml(g.numero)}</strong>
-        <em>${escaparHtml(g.nombre || "")}</em>
-      </div>
-    </div>`).join("");
-  lista.hidden = false;
-  vacio.hidden = true;
+  setTimeout(() => {
+    const nombre = document.getElementById("nombre");
+    if (nombre && !nombre.value) nombre.focus({ preventScroll: true });
+  }, 600);
 }
 
 // ==========================================
-// VISTA PREVIA DEL COMPROBANTE
+// REDUCIR LA FOTO DEL COMPROBANTE
 // ==========================================
 
-function prepararVistaPrevia() {
-  const input = document.getElementById("comprobante");
-  const vista = document.getElementById("vistaComprobante");
-  input.addEventListener("change", () => {
-    const archivo = input.files && input.files[0];
-    if (!archivo) { vista.hidden = true; return; }
-    vista.src = URL.createObjectURL(archivo);
-    vista.hidden = false;
+function comprimirImagen(archivo, ladoMaximo = 1280, calidad = 0.8) {
+  return new Promise((resolve, reject) => {
+    const lector = new FileReader();
+
+    lector.onerror = () => reject(new Error("No se pudo leer el comprobante."));
+
+    lector.onload = () => {
+      const imagen = new Image();
+
+      imagen.onerror = () => reject(new Error("El comprobante debe ser una imagen."));
+
+      imagen.onload = () => {
+        const escala = Math.min(1, ladoMaximo / Math.max(imagen.width, imagen.height));
+        const lienzo = document.createElement("canvas");
+
+        lienzo.width = Math.round(imagen.width * escala);
+        lienzo.height = Math.round(imagen.height * escala);
+        lienzo.getContext("2d").drawImage(imagen, 0, 0, lienzo.width, lienzo.height);
+
+        resolve(lienzo.toDataURL("image/jpeg", calidad).split(",")[1]);
+      };
+
+      imagen.src = lector.result;
+    };
+
+    lector.readAsDataURL(archivo);
   });
 }
 
 // ==========================================
-// ENVIAR PARTICIPACIÓN
+// BLOQUEAR LOS NÚMEROS EN GOOGLE SHEETS
 // ==========================================
 
-async function enviarParticipacion() {
-  if (enviando) return;
+async function reservarNumeros(nombre, celular, archivo) {
+  if (seleccionados.length === 0) {
+    throw new Error("No has seleccionado números.");
+  }
 
-  const nombre = document.getElementById("nombre").value.trim().replace(/\s+/g, " ");
+  if (!CONFIG.apiUrl) {
+    // Sin servidor configurado: se comporta como antes (sin bloqueo real)
+    return "SA-" + Date.now();
+  }
+
+  const base64 = await comprimirImagen(archivo);
+
+  let datos;
+
+  try {
+    const respuesta = await fetch(CONFIG.apiUrl, {
+      method: "POST",
+      // text/plain evita el bloqueo CORS de Apps Script
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        nombre: nombre,
+        celular: celular,
+        numeros: seleccionados,
+        comprobante: { tipo: "image/jpeg", base64: base64 }
+      })
+    });
+
+    datos = await respuesta.json();
+  } catch (error) {
+    throw new Error("No hay conexión con el sorteo. Revisa tu internet e inténtalo otra vez.");
+  }
+
+  if (datos.ocupados && datos.ocupados.length > 0) {
+    aplicarEstado(datos.vendidos, datos.reservados);
+
+    const error = new Error(
+      "Lo sentimos, estos números ya fueron comprados por otra persona:\n\n" +
+      datos.ocupados.join(", ") +
+      "\n\nLos quitamos de tu selección. Elige otros y vuelve a enviar."
+    );
+    error.ocupados = true;
+    throw error;
+  }
+
+  if (!datos.ok) {
+    throw new Error(datos.error || "No se pudo registrar tu compra.");
+  }
+
+  return datos.codigo;
+}
+
+// ==========================================
+// ENVIAR PARTICIPACIÓN POR WHATSAPP
+// ==========================================
+
+async function enviarWhatsApp() {
+  if (reservaEnProceso) return;
+
+  const nombre = document.getElementById("nombre").value.trim();
   const celular = document.getElementById("celular").value.trim();
-  const archivo = document.getElementById("comprobante").files[0];
+  const comprobante = document.getElementById("comprobante");
 
-  if (!sorteoAbierto) return aviso("Las ventas de este sorteo están cerradas.", "error");
-  if (seleccionados.length === 0) return aviso("Primero selecciona tus numeritos.", "alerta");
-  if (nombre.length < 5) return aviso("Ingresa tu nombre completo.", "alerta");
-  if (!/^9\d{8}$/.test(celular)) return aviso("Ingresa un celular válido de 9 dígitos (empieza con 9).", "alerta");
-  if (!archivo) return aviso("Adjunta la captura de tu Yape.", "alerta");
+  if (!nombre) {
+    alert("Ingresa tu nombre completo.");
+    return;
+  }
+
+  if (!/^\d{9}$/.test(celular)) {
+    alert("Ingresa un número de celular válido de 9 dígitos.");
+    return;
+  }
+
+  if (!comprobante.files || comprobante.files.length === 0) {
+    alert("Debes seleccionar tu comprobante de Yape.");
+    return;
+  }
+
+  if (seleccionados.length === 0) {
+    alert("Primero selecciona tus numeritos.");
+    return;
+  }
 
   const total = calcularTotal(seleccionados.length);
-  const numerosTexto = seleccionados.join(", ");
+  const numerosTexto = [...seleccionados].join(", ");
 
-  if (!confirm(
+  const confirmar = confirm(
     "Confirma tu participación:\n\n" +
     "Nombre: " + nombre + "\n" +
     "Celular: " + celular + "\n" +
     "Números: " + numerosTexto + "\n" +
-    "Total yapeado: " + soles(total) + "\n\n¿Todo está correcto?"
-  )) return;
+    "Total: S/. " + total.toFixed(2) + "\n\n" +
+    "¿Deseas continuar a WhatsApp?"
+  );
 
-  enviando = true;
-  const boton = document.getElementById("botonEnviar");
-  boton.disabled = true;
-  boton.textContent = "ENVIANDO...";
+  if (!confirmar) return;
+
+  reservaEnProceso = true;
+
+  const boton = document.querySelector(".boton-enviar");
+  const textoOriginal = boton ? boton.textContent : "ENVIAR";
+
+  if (boton) {
+    boton.disabled = true;
+    boton.textContent = "BLOQUEANDO NÚMEROS...";
+  }
 
   try {
-    let codigo, venceTexto = "";
+    const reservaId = await reservarNumeros(nombre, celular, comprobante.files[0]);
 
-    if (hayServidor()) {
-      const imagen = await comprimirImagen(archivo);
-      const r = await apiPost("reservar", {
-        nombre, celular,
-        numeros: seleccionados.map(Number),
-        imagen
-      });
-      codigo = r.codigo;
-      if (r.vence) venceTexto = "Verificaremos tu pago antes del " + formatoFechaCorta(r.vence);
-    } else {
-      codigo = "SA-" + Date.now().toString().slice(-8);
-      venceTexto = "Modo demostración: envía tu comprobante por WhatsApp para confirmar.";
-    }
+    // Los números quedan bloqueados en esta pantalla también
+    numerosReservados = numerosReservados.concat(seleccionados);
 
-    mostrarReservaOk({ codigo, nombre, celular, numerosTexto, total, venceTexto });
+    const mensaje =
+      "🌿 *SORTEOS JEREMY ASHTA* 🌿\n\n" +
+      "¡Hola! Quiero confirmar mi participación.\n\n" +
+      "👤 *Nombre:* " + nombre + "\n" +
+      "📱 *Celular:* " + celular + "\n" +
+      "🎟️ *Números:* " + numerosTexto + "\n" +
+      "💰 *Total a pagar:* S/. " + total.toFixed(2) + "\n" +
+      "🧾 *Código de solicitud:* " + reservaId + "\n\n" +
+      "Adjunto mi comprobante de Yape para confirmar mi pago.\n\n" +
+      "¡Muchas gracias! 🍀";
 
-    // Marco como reservados en pantalla de inmediato
-    numerosReservados.push(...seleccionados);
+    const url =
+      "https://wa.me/" +
+      CONFIG.whatsapp +
+      "?text=" +
+      encodeURIComponent(mensaje);
+
+    alert(
+      "¡Listo! Tus números " + numerosTexto + " quedaron bloqueados a tu nombre.\n\n" +
+      "Código: " + reservaId + "\n\n" +
+      "Ahora continuarás a WhatsApp para enviar tu comprobante."
+    );
+
     seleccionados = [];
     generarNumeros();
-    document.getElementById("comprobante").value = "";
-    document.getElementById("vistaComprobante").hidden = true;
 
-  } catch (e) {
-    console.error(e);
-    aviso(e.message || "No se pudo registrar tu reserva. Intenta de nuevo.", "error", 7);
-    cargarEstado(); // por si otro tomó los números
+    window.location.href = url;
+
+  } catch (error) {
+    console.error("Error al reservar:", error);
+
+    alert(
+      error.message ||
+      "Ocurrió un error al procesar tu solicitud."
+    );
+
+    if (error.ocupados) {
+      const numeros = document.getElementById("numeros");
+      if (numeros) numeros.scrollIntoView({ behavior: "smooth" });
+    }
+
   } finally {
-    enviando = false;
-    boton.disabled = false;
-    boton.textContent = "ENVIAR MI PARTICIPACIÓN";
+    reservaEnProceso = false;
+
+    if (boton) {
+      boton.disabled = false;
+      boton.textContent = textoOriginal;
+    }
   }
 }
 
-function mostrarReservaOk({ codigo, nombre, celular, numerosTexto, total, venceTexto }) {
-  setTexto("okCodigo", codigo);
-  setTexto("okNumeros", numerosTexto);
-  setTexto("okTotal", soles(total));
-  setTexto("okVence", venceTexto);
-
-  const mensaje =
-    "🌿 *" + CONFIG.nombreSorteo + "* 🌿\n\n" +
-    "¡Hola! Acabo de registrar mi participación.\n\n" +
-    "🧾 *Código:* " + codigo + "\n" +
-    "👤 *Nombre:* " + nombre + "\n" +
-    "📱 *Celular:* " + celular + "\n" +
-    "🎟️ *Números:* " + numerosTexto + "\n" +
-    "💰 *Total yapeado:* " + soles(total) + "\n\n" +
-    (hayServidor() ? "Mi comprobante ya quedó adjunto en la web." : "Adjunto mi comprobante de Yape.") +
-    "\n\n¡Muchas gracias! 🍀";
-
-  document.getElementById("okWhatsapp").href =
-    "https://wa.me/" + CONFIG.whatsapp + "?text=" + encodeURIComponent(mensaje);
-
-  document.querySelector(".formulario-grid").hidden = true;
-  const ok = document.getElementById("reservaOk");
-  ok.hidden = false;
-  ok.scrollIntoView({ behavior: "smooth", block: "center" });
-}
-
-function nuevaCompra() {
-  document.getElementById("reservaOk").hidden = true;
-  document.querySelector(".formulario-grid").hidden = false;
-  document.getElementById("numeros").scrollIntoView({ behavior: "smooth" });
-}
-
 // ==========================================
-// INICIO
+// CONFIGURACIÓN INICIAL
 // ==========================================
 
 document.addEventListener("DOMContentLoaded", () => {
+  const fecha = document.getElementById("fechaSorteo");
+
+  if (fecha) {
+    fecha.textContent = CONFIG.fechaSorteo;
+  }
+
   const contacto = document.getElementById("whatsappContacto");
+
   if (contacto) {
     contacto.href = "https://wa.me/" + CONFIG.whatsapp;
-    contacto.innerHTML = ICONO_CHAT;
   }
 
-  // Solo dígitos en el celular
-  const cel = document.getElementById("celular");
-  cel.addEventListener("input", () => { cel.value = cel.value.replace(/\D/g, "").slice(0, 9); });
-
-  prepararVistaPrevia();
   generarNumeros();
-  mostrarFecha();
   cargarEstado();
 
-  if (hayServidor()) {
-    setInterval(() => {
-      if (!document.hidden && !enviando) cargarEstado();
-    }, CONFIG.refrescoSegundos * 1000);
+  const modal = document.getElementById("modalYape");
+
+  if (modal) {
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) cerrarPagoYape();
+    });
   }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") cerrarPagoYape();
+  });
+
+  // Mantener la cuadrícula al día mientras la página está abierta
+  setInterval(() => {
+    if (!document.hidden && !reservaEnProceso) cargarEstado();
+  }, CONFIG.refrescarCada * 1000);
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) cargarEstado();
+  });
 });
